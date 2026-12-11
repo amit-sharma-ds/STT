@@ -1,4 +1,0 @@
-streamlit>=1.40,<2
-requests>=2.31,<3
-fpdf2>=2.8,<3
-indic-transliteration>=2.3,<3

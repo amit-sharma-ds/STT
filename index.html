@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>STT – Transcribe</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;font:15px/1.5 system-ui,Segoe UI,Arial,sans-serif;background:#f5f6f8;color:#1d2330}
+  main{max-width:860px;margin:0 auto;padding:28px 16px 60px}
+  h1{font-size:22px;margin:0 0 18px}
+  #drop{display:block;border:2px dashed #b9c0cc;border-radius:12px;background:#fff;padding:34px 16px;text-align:center;cursor:pointer;font-weight:600;color:#3b4456}
+  #drop.over{border-color:#2563eb;background:#eef3ff}
+  #drop input{display:none}
+  .row{display:flex;gap:10px;margin-top:12px;flex-wrap:wrap}
+  .row input{flex:1;min-width:220px;padding:10px 12px;border:1px solid #cfd5df;border-radius:8px;font:inherit}
+  button{padding:9px 16px;border:0;border-radius:8px;background:#2563eb;color:#fff;font:inherit;font-weight:600;cursor:pointer}
+  button.alt{background:#e7ebf2;color:#1d2330}
+  button:disabled{opacity:.5;cursor:default}
+  #status{margin:16px 0 4px;min-height:22px;color:#4b5567}
+  #status.err{color:#b42318}
+  #bar{display:none;gap:10px;margin:12px 0}
+  .turn{background:#fff;border-radius:10px;padding:10px 14px;margin:8px 0;box-shadow:0 1px 2px rgba(0,0,0,.06)}
+  .who{font-weight:700;font-size:13px}
+  .who span{color:#7a8496;font-weight:500;margin-left:6px}
+  .txt{white-space:pre-wrap}
+</style>
+</head>
+<body>
+<main>
+  <h1>Audio / Video → Text</h1>
+  <label id="drop">Audio ya video file chuno ya yahan chhodo
+    <input id="file" type="file" accept="audio/*,video/*,.m4a,.mp3,.wav,.ogg,.opus,.aac,.amr,.mp4,.mkv,.mov,.webm">
+  </label>
+  <div class="row"><input id="names" placeholder="Naam (comma se): Rahul, Akshay, Deepak"></div>
+  <div id="status"></div>
+  <div id="bar" class="row">
+    <button id="pdf">PDF download</button>
+    <button id="txt" class="alt">TXT download</button>
+    <button id="copy" class="alt">Copy</button>
+  </div>
+  <div id="out"></div>
+</main>
+<script>
+const LIMIT = 4.2e6;                       // Vercel request body limit is 4.5 MB
+const COLORS = ['#005ab4', '#be3c00', '#00783c', '#78008c', '#8a6d00', '#00707a'];
+const $ = id => document.getElementById(id);
+let result = null, fileName = 'transcript', t0 = 0, tick = null;
+
+const ts = s => String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(Math.floor(s % 60)).padStart(2, '0');
+function status(msg, err) { $('status').textContent = msg; $('status').className = err ? 'err' : ''; }
+function timer(msg) {
+  clearInterval(tick); t0 = performance.now();
+  const f = () => status(`${msg} ${((performance.now() - t0) / 1000).toFixed(1)}s`);
+  f(); tick = setInterval(f, 100);
+}
+
+// ---------- audio -> small mono file (Ogg/Opus via WebCodecs, else 8 kHz WAV)
+async function decode(file, rate) {
+  const ctx = new OfflineAudioContext(1, 1, rate);
+  const buf = await ctx.decodeAudioData(await file.arrayBuffer());
+  const n = buf.length, pcm = new Float32Array(n);
+  for (let c = 0; c < buf.numberOfChannels; c++) {
+    const d = buf.getChannelData(c);
+    for (let i = 0; i < n; i++) pcm[i] += d[i] / buf.numberOfChannels;
+  }
+  return pcm;
+}
+
+const CRC = new Uint32Array(256);
+for (let i = 0; i < 256; i++) { let r = i << 24; for (let j = 0; j < 8; j++) r = r & 0x80000000 ? (r << 1) ^ 0x04c11db7 : r << 1; CRC[i] = r >>> 0; }
+function oggPage(type, gran, seq, packets) {
+  const seg = [];
+  for (const p of packets) { let n = p.length; while (n >= 255) { seg.push(255); n -= 255; } seg.push(n); }
+  const size = packets.reduce((a, p) => a + p.length, 0);
+  const b = new Uint8Array(27 + seg.length + size), v = new DataView(b.buffer);
+  b.set([79, 103, 103, 83]); b[5] = type;
+  v.setBigUint64(6, BigInt(gran), true); v.setUint32(14, 0x5354540a, true); v.setUint32(18, seq, true);
+  b[26] = seg.length; b.set(seg, 27);
+  let o = 27 + seg.length; for (const p of packets) { b.set(p, o); o += p.length; }
+  let c = 0; for (const x of b) c = ((c << 8) ^ CRC[((c >>> 24) ^ x) & 255]) >>> 0;
+  v.setUint32(22, c, true);
+  return b;
+}
+
+async function opusRate() {
+  if (!window.AudioEncoder) return 0;
+  for (const r of [16000, 48000]) {
+    try { if ((await AudioEncoder.isConfigSupported({ codec: 'opus', sampleRate: r, numberOfChannels: 1, bitrate: 24000 })).supported) return r; } catch (e) {}
+  }
+  return 0;
+}
+
+async function toOgg(pcm, rate, bitrate) {
+  const packets = []; let fail = null;
+  const enc = new AudioEncoder({
+    output: c => { const d = new Uint8Array(c.byteLength); c.copyTo(d); packets.push([d, c.duration || 20000]); },
+    error: e => fail = e
+  });
+  enc.configure({ codec: 'opus', sampleRate: rate, numberOfChannels: 1, bitrate, opus: { complexity: 0 } });
+  const step = rate * 10;
+  for (let i = 0; i < pcm.length; i += step) {
+    const ch = pcm.slice(i, i + step);
+    enc.encode(new AudioData({ format: 'f32-planar', sampleRate: rate, numberOfFrames: ch.length, numberOfChannels: 1, timestamp: Math.round(i / rate * 1e6), data: ch }));
+  }
+  await enc.flush(); enc.close();
+  if (fail) throw fail;
+  const head = new Uint8Array(19), hv = new DataView(head.buffer);
+  head.set([...'OpusHead'].map(c => c.charCodeAt(0))); head[8] = 1; head[9] = 1;
+  hv.setUint16(10, 312, true); hv.setUint32(12, rate, true);
+  const tags = new Uint8Array([...'OpusTags'].map(c => c.charCodeAt(0)).concat([3, 0, 0, 0, 115, 116, 116, 0, 0, 0, 0]));
+  const pages = [oggPage(2, 0, 0, [head]), oggPage(0, 0, 1, [tags])];
+  let gran = 312, seq = 2;
+  for (let i = 0; i < packets.length; i += 50) {
+    const group = packets.slice(i, i + 50);
+    for (const [, dur] of group) gran += Math.round(dur * 0.048);
+    pages.push(oggPage(i + 50 >= packets.length ? 4 : 0, gran, seq++, group.map(p => p[0])));
+  }
+  return new Blob(pages, { type: 'audio/ogg' });
+}
+
+function toWav(pcm, rate) {
+  const b = new ArrayBuffer(44 + pcm.length * 2), v = new DataView(b);
+  const w = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  w(0, 'RIFF'); v.setUint32(4, 36 + pcm.length * 2, true); w(8, 'WAVEfmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  w(36, 'data'); v.setUint32(40, pcm.length * 2, true);
+  for (let i = 0; i < pcm.length; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, pcm[i])) * 32767, true);
+  return new Blob([b], { type: 'audio/wav' });
+}
+
+async function prepare(file) {
+  const isVideo = (file.type || '').startsWith('video') || /\.(mp4|mkv|mov|webm|avi)$/i.test(file.name);
+  if (!isVideo && file.size <= LIMIT) return file;
+  timer('Audio chhota ho raha hai...');
+  const rate = await opusRate();
+  if (rate) {
+    const pcm = await decode(file, rate), sec = pcm.length / rate;
+    const bitrate = Math.max(8000, Math.min(32000, Math.floor(LIMIT * 8 * 0.9 / sec)));
+    return toOgg(pcm, rate, bitrate);
+  }
+  return toWav(await decode(file, 8000), 8000);
+}
+
+// ---------- transcribe
+async function run(file) {
+  result = null; $('out').innerHTML = ''; $('bar').style.display = 'none';
+  fileName = file.name.replace(/\.[^.]+$/, '') || 'transcript';
+  const start = performance.now();
+  try {
+    const body = await prepare(file);
+    if (body.size > 4.4e6) throw new Error('File bahut lambi hai (max ~45 min)');
+    timer('Transcribe ho raha hai...');
+    const names = $('names').value.split(',').map(s => s.trim()).filter(Boolean).join(',');
+    let res;
+    for (;;) {
+      res = await fetch('/api/transcribe?names=' + encodeURIComponent(names), {
+        method: 'POST', body,
+        headers: { 'Content-Type': body.type || 'audio/*', 'X-App-Key': localStorage.sttKey || '' }
+      });
+      if (res.status !== 401) break;
+      const k = prompt('Password'); if (!k) throw new Error('Password chahiye'); localStorage.sttKey = k;
+    }
+    const data = await res.json().catch(() => ({ error: 'Server error ' + res.status }));
+    if (!res.ok) throw new Error(data.error || 'Server error ' + res.status);
+    result = data; clearInterval(tick);
+    status(`${ts(data.duration)} min audio · ${data.speakers} speaker · ${((performance.now() - start) / 1000).toFixed(1)}s`);
+    show();
+  } catch (e) {
+    clearInterval(tick); status(e.message || String(e), true);
+  }
+}
+
+function show() {
+  const out = $('out'); out.innerHTML = '';
+  for (const t of result.turns) {
+    const d = document.createElement('div'); d.className = 'turn';
+    const who = document.createElement('div'); who.className = 'who';
+    who.style.color = COLORS[(t.speaker - 1) % COLORS.length];
+    who.textContent = 'Client ' + t.speaker;
+    const tm = document.createElement('span'); tm.textContent = '[' + ts(t.start) + ']'; who.append(tm);
+    const tx = document.createElement('div'); tx.className = 'txt'; tx.textContent = t.text;
+    d.append(who, tx); out.append(d);
+  }
+  $('bar').style.display = result.turns.length ? 'flex' : 'none';
+  if (!result.turns.length) status('Koi awaaz nahi mili', true);
+}
+
+const plain = () => result.turns.map(t => `[${ts(t.start)}] Client ${t.speaker}: ${t.text}`).join('\n\n');
+function save(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }
+
+$('pdf').onclick = () => {
+  const { jsPDF } = window.jspdf, doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+  let y = 15;
+  const line = (s, h) => { if (y > 282) { doc.addPage(); y = 15; } doc.text(s, 15, y); y += h; };
+  doc.setFontSize(11);
+  for (const t of result.turns) {
+    doc.setTextColor(...hex(COLORS[(t.speaker - 1) % COLORS.length]));
+    line(`Client ${t.speaker}  [${ts(t.start)}]`, 6);
+    doc.setTextColor(20, 20, 20);
+    for (const l of doc.splitTextToSize(t.text, 180)) line(l, 6);
+    y += 4;
+  }
+  doc.save(fileName + '.pdf');
+};
+$('txt').onclick = () => save(new Blob([plain()], { type: 'text/plain' }), fileName + '.txt');
+$('copy').onclick = async () => { await navigator.clipboard.writeText(plain()); $('copy').textContent = 'Copied'; setTimeout(() => $('copy').textContent = 'Copy', 1500); };
+
+$('file').onchange = e => { const f = e.target.files[0]; if (f) run(f); e.target.value = ''; };
+const drop = $('drop');
+drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+drop.ondragleave = () => drop.classList.remove('over');
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); const f = e.dataTransfer.files[0]; if (f) run(f); };
+</script>
+</body>
+</html>
