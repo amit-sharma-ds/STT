@@ -3,44 +3,78 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>STT – Transcribe</title>
+<title>STT App</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f46e5'/%3E%3Cpath d='M8 13v6M12 9v14M16 6v20M20 10v12M24 14v4' stroke='white' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <style>
   *{box-sizing:border-box}
-  body{margin:0;font:15px/1.5 system-ui,Segoe UI,Arial,sans-serif;background:#f5f6f8;color:#1d2330}
-  main{max-width:860px;margin:0 auto;padding:28px 16px 60px}
-  h1{font-size:22px;margin:0 0 18px}
-  #drop{display:block;border:2px dashed #b9c0cc;border-radius:12px;background:#fff;padding:34px 16px;text-align:center;cursor:pointer;font-weight:600;color:#3b4456}
-  #drop.over{border-color:#2563eb;background:#eef3ff}
+  body{margin:0;font:15px/1.55 Inter,system-ui,"Segoe UI",Arial,sans-serif;color:#1e1b3a;min-height:100vh;
+       background:radial-gradient(1200px 500px at 10% -10%,#e0e7ff 0,transparent 60%),radial-gradient(900px 500px at 110% 0,#fae8ff 0,transparent 55%),#f7f7fb}
+  header{max-width:900px;margin:0 auto;padding:22px 18px 0;display:flex;align-items:center;gap:12px}
+  .logo{width:40px;height:40px;border-radius:12px;background:linear-gradient(135deg,#4f46e5,#9333ea);display:grid;place-items:center;box-shadow:0 6px 18px rgba(79,70,229,.35)}
+  .brand{font-weight:800;font-size:20px;letter-spacing:-.3px}
+  .brand small{display:block;font-weight:500;font-size:12.5px;color:#6b6a85;letter-spacing:0}
+  main{max-width:900px;margin:0 auto;padding:22px 18px 70px}
+  .card{background:rgba(255,255,255,.85);backdrop-filter:blur(8px);border:1px solid #ebeaf5;border-radius:18px;padding:22px;box-shadow:0 10px 30px rgba(30,27,58,.06)}
+  #drop{display:flex;flex-direction:column;align-items:center;gap:8px;border:2px dashed #c7c4e8;border-radius:14px;padding:38px 16px;text-align:center;cursor:pointer;transition:.15s;background:#fbfbff}
+  #drop:hover,#drop.over{border-color:#4f46e5;background:#f1f0ff}
   #drop input{display:none}
-  .row{display:flex;gap:10px;margin-top:12px;flex-wrap:wrap}
-  .row input{flex:1;min-width:220px;padding:10px 12px;border:1px solid #cfd5df;border-radius:8px;font:inherit}
-  button{padding:9px 16px;border:0;border-radius:8px;background:#2563eb;color:#fff;font:inherit;font-weight:600;cursor:pointer}
-  button.alt{background:#e7ebf2;color:#1d2330}
-  button:disabled{opacity:.5;cursor:default}
-  #status{margin:16px 0 4px;min-height:22px;color:#4b5567}
-  #status.err{color:#b42318}
-  #bar{display:none;gap:10px;margin:12px 0}
-  .turn{background:#fff;border-radius:10px;padding:10px 14px;margin:8px 0;box-shadow:0 1px 2px rgba(0,0,0,.06)}
-  .who{font-weight:700;font-size:13px}
-  .who span{color:#7a8496;font-weight:500;margin-left:6px}
-  .txt{white-space:pre-wrap}
+  .up{width:54px;height:54px;border-radius:50%;background:#eef0ff;display:grid;place-items:center}
+  .big{font-weight:700;font-size:16px}
+  .sub{color:#6b6a85;font-size:13px}
+  .field{margin-top:14px}
+  .field input{width:100%;padding:12px 14px;border:1px solid #dcdbec;border-radius:10px;font:inherit;background:#fff;outline:none}
+  .field input:focus{border-color:#4f46e5;box-shadow:0 0 0 3px rgba(79,70,229,.15)}
+  #prog{display:none;margin-top:18px}
+  #prog .line{height:6px;border-radius:6px;background:#ecebf7;overflow:hidden}
+  #prog .line i{display:block;height:100%;width:35%;border-radius:6px;background:linear-gradient(90deg,#4f46e5,#9333ea);animation:slide 1.1s ease-in-out infinite}
+  @keyframes slide{0%{margin-left:-35%}100%{margin-left:100%}}
+  #status{margin-top:8px;min-height:22px;color:#5b5a75;font-size:14px}
+  #status.err{color:#c0262d;font-weight:600}
+  #status.ok{color:#0f7a4a;font-weight:600}
+  #result{display:none;margin-top:20px}
+  .bar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+  .bar .meta{margin-right:auto;font-weight:700}
+  .bar .meta span{font-weight:500;color:#6b6a85;font-size:13px;margin-left:8px}
+  button{display:inline-flex;align-items:center;gap:6px;padding:9px 15px;border:0;border-radius:10px;background:#4f46e5;color:#fff;font:inherit;font-weight:600;font-size:14px;cursor:pointer;transition:.15s}
+  button:hover{background:#4338ca}
+  button.alt{background:#fff;color:#1e1b3a;border:1px solid #dcdbec}
+  button.alt:hover{background:#f4f3fb}
+  .turn{display:flex;gap:12px;padding:12px 4px;border-top:1px solid #f0eff7}
+  .turn:first-child{border-top:0}
+  .av{flex:none;width:36px;height:36px;border-radius:50%;color:#fff;font-weight:700;font-size:13px;display:grid;place-items:center}
+  .who{font-weight:700;font-size:13.5px}
+  .who span{color:#8a89a3;font-weight:500;margin-left:8px;font-variant-numeric:tabular-nums}
+  .txt{white-space:pre-wrap;margin-top:2px}
+  footer{text-align:center;color:#9a99b3;font-size:12.5px;margin-top:26px}
 </style>
 </head>
 <body>
+<header>
+  <div class="logo"><svg width="22" height="22" viewBox="0 0 32 32"><path d="M6 13v6M11 9v14M16 5v22M21 10v12M26 14v4" stroke="#fff" stroke-width="2.8" stroke-linecap="round"/></svg></div>
+  <div class="brand">STT App<small>Audio &amp; video to text</small></div>
+</header>
 <main>
-  <h1>Audio / Video → Text</h1>
-  <label id="drop">Audio ya video file chuno ya yahan chhodo
-    <input id="file" type="file" accept="audio/*,video/*,.m4a,.mp3,.wav,.ogg,.opus,.aac,.amr,.mp4,.mkv,.mov,.webm">
-  </label>
-  <div class="row"><input id="names" placeholder="Naam (comma se): Rahul, Akshay, Deepak"></div>
-  <div id="status"></div>
-  <div id="bar" class="row">
-    <button id="pdf">PDF download</button>
-    <button id="txt" class="alt">TXT download</button>
-    <button id="copy" class="alt">Copy</button>
+  <div class="card">
+    <label id="drop">
+      <div class="up"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#4f46e5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg></div>
+      <div class="big">Drop an audio or video file</div>
+      <div class="sub">or click to browse · MP3, M4A, WAV, MP4, MOV and more</div>
+      <input id="file" type="file" accept="audio/*,video/*,.m4a,.mp3,.wav,.ogg,.opus,.aac,.amr,.mp4,.mkv,.mov,.webm">
+    </label>
+    <div class="field"><input id="names" placeholder="Names to spell correctly (optional, separate with commas)"></div>
+    <div id="prog"><div class="line"><i></i></div></div>
+    <div id="status"></div>
   </div>
-  <div id="out"></div>
+  <div id="result" class="card">
+    <div class="bar">
+      <div class="meta" id="meta"></div>
+      <button id="pdf">PDF</button>
+      <button id="txt" class="alt">TXT</button>
+      <button id="copy" class="alt">Copy</button>
+    </div>
+    <div id="out"></div>
+  </div>
 </main>
 <script>
 const LIMIT = 4.2e6;                       // Vercel request body limit is 4.5 MB
@@ -49,7 +83,7 @@ const $ = id => document.getElementById(id);
 let result = null, fileName = 'transcript', t0 = 0, tick = null;
 
 const ts = s => String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(Math.floor(s % 60)).padStart(2, '0');
-function status(msg, err) { $('status').textContent = msg; $('status').className = err ? 'err' : ''; }
+function status(msg, cls) { $('status').textContent = msg; $('status').className = cls || ''; $('prog').style.display = cls === undefined && msg ? 'block' : 'none'; }
 function timer(msg) {
   clearInterval(tick); t0 = performance.now();
   const f = () => status(`${msg} ${((performance.now() - t0) / 1000).toFixed(1)}s`);
@@ -134,7 +168,7 @@ function toWav(pcm, rate) {
 async function prepare(file) {
   const isVideo = (file.type || '').startsWith('video') || /\.(mp4|mkv|mov|webm|avi)$/i.test(file.name);
   if (!isVideo && file.size <= LIMIT) return file;
-  timer('Audio chhota ho raha hai...');
+  timer('Preparing audio...');
   const rate = await opusRate();
   if (rate) {
     const pcm = await decode(file, rate), sec = pcm.length / rate;
@@ -146,13 +180,13 @@ async function prepare(file) {
 
 // ---------- transcribe
 async function run(file) {
-  result = null; $('out').innerHTML = ''; $('bar').style.display = 'none';
+  result = null; $('out').innerHTML = ''; $('result').style.display = 'none';
   fileName = file.name.replace(/\.[^.]+$/, '') || 'transcript';
   const start = performance.now();
   try {
     const body = await prepare(file);
-    if (body.size > 4.4e6) throw new Error('File bahut lambi hai (max ~45 min)');
-    timer('Transcribe ho raha hai...');
+    if (body.size > 4.4e6) throw new Error('File is too long (max about 45 min)');
+    timer('Transcribing...');
     const names = $('names').value.split(',').map(s => s.trim()).filter(Boolean).join(',');
     let res;
     for (;;) {
@@ -161,31 +195,35 @@ async function run(file) {
         headers: { 'Content-Type': body.type || 'audio/*', 'X-App-Key': localStorage.sttKey || '' }
       });
       if (res.status !== 401) break;
-      const k = prompt('Password'); if (!k) throw new Error('Password chahiye'); localStorage.sttKey = k;
+      const k = prompt('Password'); if (!k) throw new Error('Password required'); localStorage.sttKey = k;
     }
     const data = await res.json().catch(() => ({ error: 'Server error ' + res.status }));
     if (!res.ok) throw new Error(data.error || 'Server error ' + res.status);
     result = data; clearInterval(tick);
-    status(`${ts(data.duration)} min audio · ${data.speakers} speaker · ${((performance.now() - start) / 1000).toFixed(1)}s`);
+    status(`Done in ${((performance.now() - start) / 1000).toFixed(1)}s`, 'ok');
+    $('meta').innerHTML = '';
+    $('meta').append(fileName, Object.assign(document.createElement('span'), { textContent: `${ts(data.duration)} · ${data.speakers} speaker${data.speakers > 1 ? 's' : ''}` }));
     show();
   } catch (e) {
-    clearInterval(tick); status(e.message || String(e), true);
+    clearInterval(tick); status(e.message || String(e), 'err');
   }
 }
 
 function show() {
   const out = $('out'); out.innerHTML = '';
   for (const t of result.turns) {
+    const col = COLORS[(t.speaker - 1) % COLORS.length];
     const d = document.createElement('div'); d.className = 'turn';
-    const who = document.createElement('div'); who.className = 'who';
-    who.style.color = COLORS[(t.speaker - 1) % COLORS.length];
+    const av = document.createElement('div'); av.className = 'av'; av.style.background = col; av.textContent = 'C' + t.speaker;
+    const body = document.createElement('div');
+    const who = document.createElement('div'); who.className = 'who'; who.style.color = col;
     who.textContent = 'Client ' + t.speaker;
-    const tm = document.createElement('span'); tm.textContent = '[' + ts(t.start) + ']'; who.append(tm);
+    const tm = document.createElement('span'); tm.textContent = ts(t.start); who.append(tm);
     const tx = document.createElement('div'); tx.className = 'txt'; tx.textContent = t.text;
-    d.append(who, tx); out.append(d);
+    body.append(who, tx); d.append(av, body); out.append(d);
   }
-  $('bar').style.display = result.turns.length ? 'flex' : 'none';
-  if (!result.turns.length) status('Koi awaaz nahi mili', true);
+  $('result').style.display = result.turns.length ? 'block' : 'none';
+  if (!result.turns.length) status('No speech found in this file', 'err');
 }
 
 const plain = () => result.turns.map(t => `[${ts(t.start)}] Client ${t.speaker}: ${t.text}`).join('\n\n');

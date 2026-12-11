@@ -247,7 +247,7 @@ def deepgram(body, ctype, names, key):
 def transcribe(body, ctype, names):
     key = os.environ.get("DEEPGRAM_API_KEY", "").strip()
     if not key:
-        raise RuntimeError("DEEPGRAM_API_KEY set nahi hai")
+        raise RuntimeError("DEEPGRAM_API_KEY is not set on the server")
     res = deepgram(body, ctype, names, key)
     alt = res["results"]["channels"][0]["alternatives"][0]
     words = alt.get("words", [])
@@ -271,7 +271,7 @@ class handler(BaseHTTPRequestHandler):
             return self._send(401, {"error": "password"})
         size = int(self.headers.get("Content-Length") or 0)
         if not size:
-            return self._send(400, {"error": "File khali hai"})
+            return self._send(400, {"error": "Empty file"})
         body = self.rfile.read(size)
         q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
         names = [n.strip() for n in q.get("names", [""])[0].split(",") if n.strip()]
