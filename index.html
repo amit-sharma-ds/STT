@@ -179,8 +179,9 @@ async function prepare(file) {
   return { body: toWav(pcm, 8000), pcm, rate: 8000 };
 }
 
-// ---------- speakers: a call has two main voices; extra labels Deepgram
-// invents are given to whichever main voice sounds closer, helped by turn-taking
+// ---------- speakers: a label that speaks only a moment is usually one of the
+// real voices split off by mistake; give it to whichever real voice sounds closer,
+// helped by turn-taking. Anyone who talks for a while stays a separate person.
 function fft(re, im) {
   const n = re.length;
   for (let i = 1, j = 0; i < n; i++) { let b = n >> 1; for (; j & b; b >>= 1) j ^= b; j ^= b; if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; } }
@@ -224,27 +225,32 @@ function voicePrint(pcm, rate, a, b) {
 async function tidySpeakers(turns, audio, file) {
   const talk = {};
   for (const t of turns) talk[t.speaker] = (talk[t.speaker] || 0) + t.end - t.start;
-  const ids = Object.keys(talk).map(Number).sort((x, y) => talk[y] - talk[x]);
-  const total = ids.reduce((s, k) => s + talk[k], 0), extra = ids.slice(2).reduce((s, k) => s + talk[k], 0);
-  if (ids.length < 3 || extra / total > 0.3) return turns;
+  const total = Object.values(talk).reduce((a, b) => a + b, 0);
+  const ids = Object.keys(talk).map(Number);
+  const real = ids.filter(k => talk[k] >= 30 || talk[k] / total >= 0.03);
+  if (!real.length || real.length === ids.length) return turns;
   if (!audio.pcm) { audio.rate = 16000; audio.pcm = await decode(file, 16000); }
-  const [A, B] = ids, V = turns.map(t => voicePrint(audio.pcm, audio.rate, t.start, t.end));
+  const V = turns.map(t => voicePrint(audio.pcm, audio.rate, t.start, t.end));
   const ok = V.filter(Boolean), NC = 12;
   const sd = [...Array(NC)].map((_, c) => { const m = ok.reduce((s, v) => s + v[c], 0) / ok.length; return Math.sqrt(ok.reduce((s, v) => s + (v[c] - m) ** 2, 0) / ok.length) || 1; });
   const centre = id => { const c = new Float64Array(NC); let n = 0; turns.forEach((t, i) => { if (t.speaker === id && V[i] && t.end - t.start >= 1.5) { for (let k = 0; k < NC; k++) c[k] += V[i][k]; n++; } }); return n ? c.map(x => x / n) : null; };
-  const cA = centre(A), cB = centre(B);
-  const dist = (v, c) => (v && c) ? Math.sqrt(v.reduce((s, x, k) => s + ((x - c[k]) / sd[k]) ** 2, 0) / NC) : 0;
-  const main = s => s === A || s === B;
+  const cen = Object.fromEntries(real.map(k => [k, centre(k)]));
+  const dist = (v, c) => (v && c) ? Math.sqrt(v.reduce((s, x, k) => s + ((x - c[k]) / sd[k]) ** 2, 0) / NC) : 1;
+  const isReal = s => real.includes(s);
   const out = turns.map(t => ({ ...t }));
   turns.forEach((t, i) => {
-    if (main(t.speaker)) return;
-    let score = dist(V[i], cA) - dist(V[i], cB);          // > 0: sounds more like B
-    let p = i - 1; while (p >= 0 && !main(turns[p].speaker)) p--;
-    let n = i + 1; while (n < turns.length && !main(turns[n].speaker)) n++;
+    if (isReal(t.speaker)) return;
+    let p = i - 1; while (p >= 0 && !isReal(turns[p].speaker)) p--;
+    let n = i + 1; while (n < turns.length && !isReal(turns[n].speaker)) n++;
     const prev = p >= 0 ? turns[p].speaker : 0, next = n < turns.length ? turns[n].speaker : 0;
-    if (prev && prev === next) score += prev === A ? 0.35 : -0.35;   // A ... ? ... A -> likely B
-    else if (!prev || !next) { const o = prev || next; score += o === A ? 0.2 : -0.2; }
-    out[i].speaker = score > 0 ? B : A;
+    let best = real[0], bestScore = Infinity;
+    for (const k of real) {
+      let score = dist(V[i], cen[k]);
+      if (prev && prev === next && k === prev) score += 0.35;      // X ... ? ... X -> likely not X
+      else if ((!prev || !next) && k === (prev || next)) score += 0.2;
+      if (score < bestScore) { best = k; bestScore = score; }
+    }
+    out[i].speaker = best;
   });
   const joined = [];
   for (const t of out) {
