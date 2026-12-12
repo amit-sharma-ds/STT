@@ -46,12 +46,6 @@
   .who{font-weight:700;font-size:13.5px}
   .who span{color:#8a89a3;font-weight:500;margin-left:8px;font-variant-numeric:tabular-nums}
   .txt{white-space:pre-wrap;margin-top:2px}
-  #speakers{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
-  .sp{display:flex;align-items:center;gap:6px;background:#f7f7fc;border:1px solid #ebeaf5;border-radius:10px;padding:6px 8px}
-  .sp i{width:10px;height:10px;border-radius:50%}
-  .sp input{width:120px;border:1px solid #dcdbec;border-radius:7px;padding:5px 8px;font:inherit;font-size:13.5px}
-  .sp input:disabled{opacity:.5}
-  .sp select{border:1px solid #dcdbec;border-radius:7px;padding:5px 6px;font:inherit;font-size:13px;background:#fff}
   footer{text-align:center;color:#9a99b3;font-size:12.5px;margin-top:26px}
 </style>
 </head>
@@ -79,7 +73,6 @@
       <button id="txt" class="alt">TXT</button>
       <button id="copy" class="alt">Copy</button>
     </div>
-    <div id="speakers"></div>
     <div id="out"></div>
   </div>
 </main>
@@ -174,15 +167,94 @@ function toWav(pcm, rate) {
 
 async function prepare(file) {
   const isVideo = (file.type || '').startsWith('video') || /\.(mp4|mkv|mov|webm|avi)$/i.test(file.name);
-  if (!isVideo && file.size <= LIMIT) return file;
+  if (!isVideo && file.size <= LIMIT) return { body: file };
   timer('Preparing audio...');
   const rate = await opusRate();
   if (rate) {
     const pcm = await decode(file, rate), sec = pcm.length / rate;
     const bitrate = Math.max(8000, Math.min(32000, Math.floor(LIMIT * 8 * 0.9 / sec)));
-    return toOgg(pcm, rate, bitrate);
+    return { body: await toOgg(pcm, rate, bitrate), pcm, rate };
   }
-  return toWav(await decode(file, 8000), 8000);
+  const pcm = await decode(file, 8000);
+  return { body: toWav(pcm, 8000), pcm, rate: 8000 };
+}
+
+// ---------- speakers: a call has two main voices; extra labels Deepgram
+// invents are given to whichever main voice sounds closer, helped by turn-taking
+function fft(re, im) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) { let b = n >> 1; for (; j & b; b >>= 1) j ^= b; j ^= b; if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; } }
+  for (let len = 2; len <= n; len <<= 1) {
+    const a = -2 * Math.PI / len, wr = Math.cos(a), wi = Math.sin(a);
+    for (let i = 0; i < n; i += len) {
+      let cr = 1, ci = 0;
+      for (let k = 0; k < len / 2; k++) {
+        const p = i + k, q = p + len / 2, tr = re[q] * cr - im[q] * ci, ti = re[q] * ci + im[q] * cr;
+        re[q] = re[p] - tr; im[q] = im[p] - ti; re[p] += tr; im[p] += ti;
+        const nc = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = nc;
+      }
+    }
+  }
+}
+function voicePrint(pcm, rate, a, b) {
+  const N = rate >= 16000 ? 512 : 256, NB = 20, NC = 12, f0 = Math.floor(a * rate / N), f1 = Math.min(Math.floor(b * rate / N), Math.floor(pcm.length / N));
+  if (f1 - f0 < 3) return null;
+  const mel = f => 2595 * Math.log10(1 + f / 700), lo = mel(100), hi = mel(Math.min(3800, rate / 2 - 100));
+  const edge = [...Array(NB + 2)].map((_, i) => 700 * (10 ** ((lo + (hi - lo) * i / (NB + 1)) / 2595) - 1) * N / rate);
+  const step = Math.max(1, Math.floor((f1 - f0) / 150)), frames = [];
+  const re = new Float64Array(N), im = new Float64Array(N), band = new Float64Array(NB);
+  for (let f = f0; f < f1; f += step) {
+    let e = 0;
+    for (let i = 0; i < N; i++) { const x = pcm[f * N + i]; re[i] = x * (0.54 - 0.46 * Math.cos(2 * Math.PI * i / (N - 1))); im[i] = 0; e += x * x; }
+    fft(re, im);
+    for (let k = 0; k < NB; k++) {
+      let sum = 0; const l = edge[k], c = edge[k + 1], r = edge[k + 2];
+      for (let j = Math.floor(l); j <= Math.ceil(r); j++) { const w = j < c ? (j - l) / (c - l) : (r - j) / (r - c); if (w > 0) sum += w * (re[j] * re[j] + im[j] * im[j]); }
+      band[k] = Math.log(sum + 1e-10);
+    }
+    const v = new Float64Array(NC);
+    for (let c = 1; c <= NC; c++) { let sum = 0; for (let k = 0; k < NB; k++) sum += band[k] * Math.cos(Math.PI * c * (k + 0.5) / NB); v[c - 1] = sum; }
+    frames.push([e, v]);
+  }
+  frames.sort((x, y) => y[0] - x[0]);
+  const keep = frames.slice(0, Math.max(3, Math.ceil(frames.length * 0.7))), out = new Float64Array(NC);
+  for (const [, v] of keep) for (let c = 0; c < NC; c++) out[c] += v[c] / keep.length;
+  return out;
+}
+async function tidySpeakers(turns, audio, file) {
+  const talk = {};
+  for (const t of turns) talk[t.speaker] = (talk[t.speaker] || 0) + t.end - t.start;
+  const ids = Object.keys(talk).map(Number).sort((x, y) => talk[y] - talk[x]);
+  const total = ids.reduce((s, k) => s + talk[k], 0), extra = ids.slice(2).reduce((s, k) => s + talk[k], 0);
+  if (ids.length < 3 || extra / total > 0.3) return turns;
+  if (!audio.pcm) { audio.rate = 16000; audio.pcm = await decode(file, 16000); }
+  const [A, B] = ids, V = turns.map(t => voicePrint(audio.pcm, audio.rate, t.start, t.end));
+  const ok = V.filter(Boolean), NC = 12;
+  const sd = [...Array(NC)].map((_, c) => { const m = ok.reduce((s, v) => s + v[c], 0) / ok.length; return Math.sqrt(ok.reduce((s, v) => s + (v[c] - m) ** 2, 0) / ok.length) || 1; });
+  const centre = id => { const c = new Float64Array(NC); let n = 0; turns.forEach((t, i) => { if (t.speaker === id && V[i] && t.end - t.start >= 1.5) { for (let k = 0; k < NC; k++) c[k] += V[i][k]; n++; } }); return n ? c.map(x => x / n) : null; };
+  const cA = centre(A), cB = centre(B);
+  const dist = (v, c) => (v && c) ? Math.sqrt(v.reduce((s, x, k) => s + ((x - c[k]) / sd[k]) ** 2, 0) / NC) : 0;
+  const main = s => s === A || s === B;
+  const out = turns.map(t => ({ ...t }));
+  turns.forEach((t, i) => {
+    if (main(t.speaker)) return;
+    let score = dist(V[i], cA) - dist(V[i], cB);          // > 0: sounds more like B
+    let p = i - 1; while (p >= 0 && !main(turns[p].speaker)) p--;
+    let n = i + 1; while (n < turns.length && !main(turns[n].speaker)) n++;
+    const prev = p >= 0 ? turns[p].speaker : 0, next = n < turns.length ? turns[n].speaker : 0;
+    if (prev && prev === next) score += prev === A ? 0.35 : -0.35;   // A ... ? ... A -> likely B
+    else if (!prev || !next) { const o = prev || next; score += o === A ? 0.2 : -0.2; }
+    out[i].speaker = score > 0 ? B : A;
+  });
+  const joined = [];
+  for (const t of out) {
+    const last = joined[joined.length - 1];
+    if (last && last.speaker === t.speaker) { last.text += ' ' + t.text; last.end = t.end; }
+    else joined.push(t);
+  }
+  const order = {};
+  for (const t of joined) t.speaker = order[t.speaker] ??= Object.keys(order).length + 1;
+  return joined;
 }
 
 // ---------- transcribe
@@ -191,7 +263,7 @@ async function run(file) {
   fileName = file.name.replace(/\.[^.]+$/, '') || 'transcript';
   const start = performance.now();
   try {
-    const body = await prepare(file);
+    const audio = await prepare(file), body = audio.body;
     if (body.size > 4.4e6) throw new Error('File is too long (max about 45 min)');
     timer('Transcribing...');
     const names = $('names').value.split(',').map(s => s.trim()).filter(Boolean).join(',');
@@ -206,56 +278,26 @@ async function run(file) {
     }
     const data = await res.json().catch(() => ({ error: 'Server error ' + res.status }));
     if (!res.ok) throw new Error(data.error || 'Server error ' + res.status);
+    data.turns = await tidySpeakers(data.turns, audio, file);
     result = data; clearInterval(tick);
     status(`Done in ${((performance.now() - start) / 1000).toFixed(1)}s`, 'ok');
-    $('meta').innerHTML = '';
-    $('meta').append(fileName, Object.assign(document.createElement('span'), { textContent: `${ts(data.duration)} · ${data.speakers} speaker${data.speakers > 1 ? 's' : ''}` }));
     show();
   } catch (e) {
     clearInterval(tick); status(e.message || String(e), 'err');
   }
 }
 
-let spName = {}, spInto = {};
-const owner = s => { const seen = new Set(); while (spInto[s] && !seen.has(s)) { seen.add(s); s = spInto[s]; } return s; };
-const label = s => spName[s] || 'Client ' + s;
+const label = s => 'Client ' + s;
 const color = s => COLORS[(s - 1) % COLORS.length];
-function view() {
-  const v = [], names = Object.values(spName).filter(n => /^[A-Za-z]{3,}$/.test(n));
-  const fix = x => names.reduce((a, n) => a.replace(new RegExp('\\b' + n + '\\b', 'gi'), n), x);
-  for (const t of result.turns) {
-    const s = owner(t.speaker), last = v[v.length - 1], text = fix(t.text);
-    if (last && last.speaker === s) last.text += ' ' + text;
-    else v.push({ speaker: s, start: t.start, text });
-  }
-  return v;
-}
-function speakersPanel() {
-  const box = $('speakers'); box.innerHTML = '';
-  const ids = [...new Set(result.turns.map(t => t.speaker))];
-  if (ids.length < 2) return;
-  for (const s of ids) {
-    const row = document.createElement('div'); row.className = 'sp';
-    const dot = document.createElement('i'); dot.style.background = color(s);
-    const name = document.createElement('input'); name.value = label(s); name.disabled = !!spInto[s];
-    name.oninput = () => { spName[s] = name.value.trim(); render(); };
-    name.onchange = speakersPanel;
-    const sel = document.createElement('select');
-    sel.append(new Option('Own voice', ''));
-    for (const o of ids) if (o !== s && owner(o) !== s) sel.append(new Option('Same as ' + label(o), o));
-    sel.value = spInto[s] || '';
-    sel.onchange = () => { if (sel.value) spInto[s] = +sel.value; else delete spInto[s]; speakersPanel(); render(); };
-    row.append(dot, name, sel); box.append(row);
-  }
-}
-function render() {
+const view = () => result.turns;
+function show() {
+  $('result').style.display = result.turns.length ? 'block' : 'none';
+  if (!result.turns.length) return status('No speech found in this file', 'err');
   const out = $('out'); out.innerHTML = '';
-  const v = view();
-  for (const t of v) {
+  for (const t of result.turns) {
     const col = color(t.speaker);
     const d = document.createElement('div'); d.className = 'turn';
-    const av = document.createElement('div'); av.className = 'av'; av.style.background = col;
-    av.textContent = (spName[t.speaker] || 'C' + t.speaker).slice(0, 2).toUpperCase();
+    const av = document.createElement('div'); av.className = 'av'; av.style.background = col; av.textContent = 'C' + t.speaker;
     const body = document.createElement('div');
     const who = document.createElement('div'); who.className = 'who'; who.style.color = col;
     who.textContent = label(t.speaker);
@@ -263,14 +305,9 @@ function render() {
     const tx = document.createElement('div'); tx.className = 'txt'; tx.textContent = t.text;
     body.append(who, tx); d.append(av, body); out.append(d);
   }
-  const n = new Set(v.map(t => t.speaker)).size;
-  $('meta').lastChild.textContent = `${ts(result.duration)} · ${n} speaker${n > 1 ? 's' : ''}`;
-}
-function show() {
-  spName = {}; spInto = {};
-  $('result').style.display = result.turns.length ? 'block' : 'none';
-  if (!result.turns.length) return status('No speech found in this file', 'err');
-  speakersPanel(); render();
+  const n = new Set(result.turns.map(t => t.speaker)).size;
+  $('meta').innerHTML = '';
+  $('meta').append(fileName, Object.assign(document.createElement('span'), { textContent: `${ts(result.duration)} · ${n} speaker${n > 1 ? 's' : ''}` }));
 }
 
 const plain = () => view().map(t => `[${ts(t.start)}] ${label(t.speaker)}: ${t.text}`).join('\n\n');
