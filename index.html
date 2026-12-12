@@ -46,6 +46,12 @@
   .who{font-weight:700;font-size:13.5px}
   .who span{color:#8a89a3;font-weight:500;margin-left:8px;font-variant-numeric:tabular-nums}
   .txt{white-space:pre-wrap;margin-top:2px}
+  #speakers{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+  .sp{display:flex;align-items:center;gap:6px;background:#f7f7fc;border:1px solid #ebeaf5;border-radius:10px;padding:6px 8px}
+  .sp i{width:10px;height:10px;border-radius:50%}
+  .sp input{width:120px;border:1px solid #dcdbec;border-radius:7px;padding:5px 8px;font:inherit;font-size:13.5px}
+  .sp input:disabled{opacity:.5}
+  .sp select{border:1px solid #dcdbec;border-radius:7px;padding:5px 6px;font:inherit;font-size:13px;background:#fff}
   footer{text-align:center;color:#9a99b3;font-size:12.5px;margin-top:26px}
 </style>
 </head>
@@ -73,6 +79,7 @@
       <button id="txt" class="alt">TXT</button>
       <button id="copy" class="alt">Copy</button>
     </div>
+    <div id="speakers"></div>
     <div id="out"></div>
   </div>
 </main>
@@ -209,24 +216,64 @@ async function run(file) {
   }
 }
 
-function show() {
-  const out = $('out'); out.innerHTML = '';
+let spName = {}, spInto = {};
+const owner = s => { const seen = new Set(); while (spInto[s] && !seen.has(s)) { seen.add(s); s = spInto[s]; } return s; };
+const label = s => spName[s] || 'Client ' + s;
+const color = s => COLORS[(s - 1) % COLORS.length];
+function view() {
+  const v = [], names = Object.values(spName).filter(n => /^[A-Za-z]{3,}$/.test(n));
+  const fix = x => names.reduce((a, n) => a.replace(new RegExp('\\b' + n + '\\b', 'gi'), n), x);
   for (const t of result.turns) {
-    const col = COLORS[(t.speaker - 1) % COLORS.length];
+    const s = owner(t.speaker), last = v[v.length - 1], text = fix(t.text);
+    if (last && last.speaker === s) last.text += ' ' + text;
+    else v.push({ speaker: s, start: t.start, text });
+  }
+  return v;
+}
+function speakersPanel() {
+  const box = $('speakers'); box.innerHTML = '';
+  const ids = [...new Set(result.turns.map(t => t.speaker))];
+  if (ids.length < 2) return;
+  for (const s of ids) {
+    const row = document.createElement('div'); row.className = 'sp';
+    const dot = document.createElement('i'); dot.style.background = color(s);
+    const name = document.createElement('input'); name.value = label(s); name.disabled = !!spInto[s];
+    name.oninput = () => { spName[s] = name.value.trim(); render(); };
+    name.onchange = speakersPanel;
+    const sel = document.createElement('select');
+    sel.append(new Option('Own voice', ''));
+    for (const o of ids) if (o !== s && owner(o) !== s) sel.append(new Option('Same as ' + label(o), o));
+    sel.value = spInto[s] || '';
+    sel.onchange = () => { if (sel.value) spInto[s] = +sel.value; else delete spInto[s]; speakersPanel(); render(); };
+    row.append(dot, name, sel); box.append(row);
+  }
+}
+function render() {
+  const out = $('out'); out.innerHTML = '';
+  const v = view();
+  for (const t of v) {
+    const col = color(t.speaker);
     const d = document.createElement('div'); d.className = 'turn';
-    const av = document.createElement('div'); av.className = 'av'; av.style.background = col; av.textContent = 'C' + t.speaker;
+    const av = document.createElement('div'); av.className = 'av'; av.style.background = col;
+    av.textContent = (spName[t.speaker] || 'C' + t.speaker).slice(0, 2).toUpperCase();
     const body = document.createElement('div');
     const who = document.createElement('div'); who.className = 'who'; who.style.color = col;
-    who.textContent = 'Client ' + t.speaker;
+    who.textContent = label(t.speaker);
     const tm = document.createElement('span'); tm.textContent = ts(t.start); who.append(tm);
     const tx = document.createElement('div'); tx.className = 'txt'; tx.textContent = t.text;
     body.append(who, tx); d.append(av, body); out.append(d);
   }
+  const n = new Set(v.map(t => t.speaker)).size;
+  $('meta').lastChild.textContent = `${ts(result.duration)} · ${n} speaker${n > 1 ? 's' : ''}`;
+}
+function show() {
+  spName = {}; spInto = {};
   $('result').style.display = result.turns.length ? 'block' : 'none';
-  if (!result.turns.length) status('No speech found in this file', 'err');
+  if (!result.turns.length) return status('No speech found in this file', 'err');
+  speakersPanel(); render();
 }
 
-const plain = () => result.turns.map(t => `[${ts(t.start)}] Client ${t.speaker}: ${t.text}`).join('\n\n');
+const plain = () => view().map(t => `[${ts(t.start)}] ${label(t.speaker)}: ${t.text}`).join('\n\n');
 function save(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }
 
 $('pdf').onclick = () => {
@@ -235,9 +282,9 @@ $('pdf').onclick = () => {
   let y = 15;
   const line = (s, h) => { if (y > 282) { doc.addPage(); y = 15; } doc.text(s, 15, y); y += h; };
   doc.setFontSize(11);
-  for (const t of result.turns) {
-    doc.setTextColor(...hex(COLORS[(t.speaker - 1) % COLORS.length]));
-    line(`Client ${t.speaker}  [${ts(t.start)}]`, 6);
+  for (const t of view()) {
+    doc.setTextColor(...hex(color(t.speaker)));
+    line(`${label(t.speaker)}  [${ts(t.start)}]`, 6);
     doc.setTextColor(20, 20, 20);
     for (const l of doc.splitTextToSize(t.text, 180)) line(l, 6);
     y += 4;

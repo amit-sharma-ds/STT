@@ -204,6 +204,33 @@ def fix_names(text, names):
     return re.sub(r"[A-Za-z]+", rep, text)
 
 
+def fix_splits(turns):
+    """Give a rare speaker's turn back to the previous speaker when it only
+    continues an unfinished sentence (diarization split one person in two),
+    then join neighbouring turns and number speakers 1, 2, 3 in order."""
+    talk = {}
+    for t in turns:
+        talk[t["speaker"]] = talk.get(t["speaker"], 0) + t["end"] - t["start"]
+    total = sum(talk.values()) or 1
+    for i in range(1, len(turns)):
+        prev, cur = turns[i - 1], turns[i]
+        open_end = not re.search(r"[.?!।]$", prev["words"][-1])
+        if (talk[cur["speaker"]] / total < 0.1 and open_end
+                and cur["start"] - prev["end"] < 0.5):
+            cur["speaker"] = prev["speaker"]
+    joined = []
+    for t in turns:
+        if joined and joined[-1]["speaker"] == t["speaker"]:
+            joined[-1]["words"] += t["words"]
+            joined[-1]["end"] = t["end"]
+        else:
+            joined.append(t)
+    order = {}
+    for t in joined:
+        t["speaker"] = order.setdefault(t["speaker"], len(order) + 1)
+    return joined
+
+
 def build_turns(words, names):
     turns, last = [], None
     for w in words:
@@ -211,16 +238,19 @@ def build_turns(words, names):
         t = w.get("punctuated_word") or w.get("word", "")
         if s == last:
             turns[-1]["words"].append(t)
+            turns[-1]["end"] = w.get("end", 0)
         else:
-            turns.append({"speaker": s, "start": w.get("start", 0), "words": [t]})
+            turns.append({"speaker": s, "start": w.get("start", 0), "end": w.get("end", 0), "words": [t]})
             last = s
+    turns = fix_splits(turns)
     out = []
     for t in turns:
         text = fix_names(to_roman(" ".join(t["words"])), names)
         text = re.sub(r"\s+([,.?!])", r"\1", text).strip()
         if text:
             text = text[0].upper() + text[1:]
-        out.append({"speaker": t["speaker"], "start": round(t["start"], 2), "text": text})
+        out.append({"speaker": t["speaker"], "start": round(t["start"], 2),
+                    "end": round(t["end"], 2), "text": text})
     return out
 
 
@@ -251,9 +281,9 @@ def transcribe(body, ctype, names):
     res = deepgram(body, ctype, names, key)
     alt = res["results"]["channels"][0]["alternatives"][0]
     words = alt.get("words", [])
+    turns = build_turns(words, names)
     return {"duration": res.get("metadata", {}).get("duration", 0),
-            "speakers": len({w.get("speaker", 0) for w in words}),
-            "turns": build_turns(words, names)}
+            "speakers": len({t["speaker"] for t in turns}), "turns": turns}
 
 
 class handler(BaseHTTPRequestHandler):
